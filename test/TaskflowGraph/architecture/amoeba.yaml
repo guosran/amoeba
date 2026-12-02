@@ -1,0 +1,25 @@
+# Synthetic two-tile architecture for TaskflowGraph lit tests.
+architecture: {name: GraphTest, version: "1.0"}
+multi_cgra_defaults: {rows: 1, columns: 1, base_topology: mesh}
+per_cgra_defaults: {rows: 1, columns: 2, base_topology: mesh, ctrl_mem_items: 4}
+tile_defaults: {num_registers: 2, fu_types: [add, mem]}
+link_defaults: {latency: 1, bandwidth: 32}
+link_overrides:
+  - src_tile_x: 1
+    src_tile_y: 0
+    dst_tile_x: 0
+    dst_tile_y: 0
+    existence: false
+taskflow_memory:
+  memories:
+    - id: left
+      kind: sram
+      capacity_bytes: 32
+      alignment_bytes: 4
+      bandwidth_bytes_per_cycle: 32
+      accessible_resources: ["tile(0,0)"]
+    - id: right
+      kind: sram
+      capacity_bytes: 16
+      alignment_bytes: 4
+      accessible_resources: ["tile(1,0)"]

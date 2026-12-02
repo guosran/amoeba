@@ -1,0 +1,23 @@
+{
+  "generic_air": {
+    "memory_architecture": {
+      "resources": [
+        {"id": "host.worker", "kind": "compute", "capacity": 1},
+        {"id": "npu.core", "kind": "compute", "capacity": 1},
+        {"id": "npu.dma", "kind": "transfer", "capacity": 1}
+      ],
+      "memories": [
+        {"id": "host.bo", "kind": "system-bo", "capacity_bytes": null,
+         "capacity_known": false, "alignment_bytes": 4,
+         "accessible_resources": ["host.worker"]},
+        {"id": "local", "kind": "local-sram", "capacity_bytes": 32,
+         "alignment_bytes": 4, "accessible_resources": ["npu.core"]}
+      ],
+      "links": [
+        {"id": "upload", "source": "host.bo", "target": "local",
+         "resource": "npu.dma", "max_bytes": 16,
+         "bandwidth_bytes_per_ms": 0}
+      ]
+    }
+  }
+}
