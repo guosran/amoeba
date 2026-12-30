@@ -569,6 +569,12 @@ public:
       llvm::ArrayRef<std::vector<std::map<std::string, uint64_t>>> sliceDemands,
       std::map<std::string, uint64_t> &usedSpatial, std::string &error) const;
 
+  // Parses and validates a declarative TargetArchitecture JSON object or file.
+  static bool parseJson(const llvm::json::Value &json,
+                        TargetArchitecture &result, std::string &error,
+                        llvm::StringRef baseDir = "");
+  static bool parseJsonFile(llvm::StringRef path, TargetArchitecture &result,
+                            std::string &error);
 };
 
 } // namespace mlir::taskflow
