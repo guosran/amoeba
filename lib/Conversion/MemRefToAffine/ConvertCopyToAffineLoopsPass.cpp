@@ -14,6 +14,7 @@
 #include "mlir/IR/AffineMap.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "mlir/Interfaces/ViewLikeInterface.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "llvm/ADT/STLExtras.h"
@@ -87,7 +88,14 @@ static void splitTaskCopiesIntoDedicatedTasks(func::FuncOp func_op) {
       continue;
     }
 
+    // Track remaining top-level work items (copies + affine.for loops) so that
+    // a copy-only task with zero affine.for loops retains its final copy rather
+    // than becoming an empty task.
+    size_t remaining_work_items = copies.size() + loop_count;
     for (memref::CopyOp copy_op : copies) {
+      if (remaining_work_items <= 1) {
+        break;
+      }
       if (first_loop && !copy_op->isBeforeInBlock(first_loop)) {
         continue;
       }
@@ -128,10 +136,13 @@ static void splitTaskCopiesIntoDedicatedTasks(func::FuncOp func_op) {
       copy_builder.create<taskflow::TaskflowYieldOp>(loc);
 
       copy_op.erase();
+      --remaining_work_items;
 
-      // Adds `outer_dst` to `task_op`'s `ins(...)` so downstream task-graph
-      // dependency analysis observes the RAW edge from `copy_task`.
-      if (!llvm::is_contained(task_op.getInputs(), outer_dst)) {
+      // Adds `outer_dst` to `task_op`'s `ins(...)` when remaining ops inside
+      // `task_op` still use `dst_arg`, so downstream task-graph dependency
+      // analysis observes the RAW edge from `copy_task`.
+      if (!dst_arg.use_empty() &&
+          !llvm::is_contained(task_op.getInputs(), outer_dst)) {
         unsigned insert_idx = task_op.getInputs().size();
         task_op.getInputsMutable().append(outer_dst);
         body.insertArgument(insert_idx, outer_dst.getType(), loc);
@@ -148,36 +159,68 @@ static void splitTaskCopiesIntoDedicatedTasks(func::FuncOp func_op) {
   }
 }
 
+// Returns true only when `copy_op`'s target traces strictly through single-use
+// view/cast chains back to a fresh local allocation (`memref.alloc` /
+// `memref.alloca`) with no other users. Any copy into a `BlockArgument`, a
+// view/cast of a `BlockArgument`, a global, or a buffer with other users is
+// preserved.
+static bool isProvablyDeadCopyTarget(memref::CopyOp copy_op) {
+  Value current_val = copy_op.getTarget();
+  Operation *expected_only_user = copy_op.getOperation();
+  while (current_val) {
+    for (Operation *user : current_val.getUsers()) {
+      if (user != expected_only_user) {
+        return false;
+      }
+    }
+    if (isa<BlockArgument>(current_val)) {
+      return false;
+    }
+    Operation *def_op = current_val.getDefiningOp();
+    if (!def_op) {
+      return false;
+    }
+    if (isa<memref::AllocOp, memref::AllocaOp>(def_op)) {
+      return true;
+    }
+    if (auto view_op = dyn_cast<ViewLikeOpInterface>(def_op)) {
+      expected_only_user = def_op;
+      current_val = view_op.getViewSource();
+      continue;
+    }
+    if (auto cast_op = dyn_cast<memref::CastOp>(def_op)) {
+      expected_only_user = def_op;
+      current_val = cast_op.getSource();
+      continue;
+    }
+    if (auto reinterpret_op = dyn_cast<memref::ReinterpretCastOp>(def_op)) {
+      expected_only_user = def_op;
+      current_val = reinterpret_op.getSource();
+      continue;
+    }
+    return false;
+  }
+  return false;
+}
+
 // Converts memref.copy to nested affine loops with affine.load/store.
 struct CopyOpLoweringPattern : public OpRewritePattern<memref::CopyOp> {
   using OpRewritePattern<memref::CopyOp>::OpRewritePattern;
 
   LogicalResult matchAndRewrite(memref::CopyOp copy,
                                 PatternRewriter &rewriter) const override {
-    // Checks if the target has any users besides this copy.
-    // If the target (e.g., a subview) is only used by this copy and nothing
-    // else, this copy is dead code and should be removed without conversion.
-    Value target = copy.getTarget();
-    bool has_other_users = false;
-    for (auto *user : target.getUsers()) {
-      if (user != copy.getOperation()) {
-        has_other_users = true;
-        break;
-      }
-    }
-
-    // A BlockArgument target (function argument or taskflow.task outs buffer)
-    // is live-out to the caller, so never erase copies into it as dead.
-    if (!isa<BlockArgument>(target) && !has_other_users) {
-      // Target has no users besides this copy, so just erase the copy.
+    if (isProvablyDeadCopyTarget(copy)) {
       rewriter.eraseOp(copy);
       return success();
     }
 
-    // Target has other users, convert copy to affine loops.
+    // Target is live, convert copy to affine loops.
     rewriter.setInsertionPoint(copy);
     auto loc = copy.getLoc();
     MemRefType memref_type = dyn_cast<MemRefType>(copy.getSource().getType());
+    if (!memref_type) {
+      return failure();
+    }
 
     // Creates explicit memory copy using an affine loop nest.
     SmallVector<Value> ivs;
@@ -234,8 +277,9 @@ struct ConvertCopyToAffineLoopsPass
   }
 
   void getDependentDialects(DialectRegistry &registry) const override {
-    registry.insert<affine::AffineDialect, memref::MemRefDialect,
-                    func::FuncDialect, taskflow::TaskflowDialect>();
+    registry.insert<affine::AffineDialect, arith::ArithDialect,
+                    memref::MemRefDialect, func::FuncDialect,
+                    taskflow::TaskflowDialect>();
   }
 
   void runOnOperation() override {

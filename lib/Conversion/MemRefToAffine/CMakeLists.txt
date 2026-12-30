@@ -1,5 +1,3 @@
-get_property(dialect_libs GLOBAL PROPERTY MLIR_DIALECT_LIBS)
-
 add_mlir_conversion_library(MLIRMemRefToAffinePass
   FoldSubViewPass.cpp
   ConvertCopyToAffineLoopsPass.cpp
@@ -9,9 +7,14 @@ add_mlir_conversion_library(MLIRMemRefToAffinePass
 
   LINK_LIBS PUBLIC
   MLIRTaskflow
+  MLIRAffineDialect
+  MLIRArithDialect
+  MLIRFuncDialect
+  MLIRMemRefDialect
+  MLIRSideEffectInterfaces
+  MLIRViewLikeInterface
   MLIRIR
   MLIRPass
   MLIRSupport
   MLIRTransforms
-  ${dialect_libs}
 )
