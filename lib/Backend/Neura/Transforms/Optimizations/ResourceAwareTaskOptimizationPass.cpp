@@ -318,6 +318,7 @@ struct TaskGraphNode {
   int64_t ii = kUnprofiled;
   int cgra_count = 1;
   CgraShape shape = {1, 1, true, {}};
+  bool has_compiled_profile = false;
 
   // Dependency edges (both SSA and memory).
   SmallVector<TaskGraphNode *> predecessors;
@@ -353,7 +354,9 @@ public:
       // skip expensive speculative lowering and use those directly.
       bool has_precomputed =
           task->hasAttr("compiled_ii") && task->hasAttr("profile_info");
-      if (!has_precomputed) {
+      if (has_precomputed) {
+        node->has_compiled_profile = true;
+      } else {
         // Speculative lowering to Neura to get real metrics.
         profileTask(node.get(), task, skip_mapper);
       }
@@ -510,6 +513,7 @@ public:
            "[profileTask] FATAL: compiled_ii is 0 after downstream pipeline.");
     node->ii = compiled_ii;
     node->steps = std::max(cp_depth, 1);
+    node->has_compiled_profile = !skip_mapper;
 
     llvm::errs() << "[profileTask] " << task.getTaskName()
                  << ": compiled_ii=" << node->ii << ", steps=" << node->steps
@@ -966,6 +970,7 @@ public:
       int64_t old_ii = bottleneck->ii;
       int64_t old_steps = bottleneck->steps;
       CgraShape old_shape = bottleneck->shape;
+      bool old_has_compiled_profile = bottleneck->has_compiled_profile;
 
       // Speculatively applies the new CGRA count and re-profiles.
       bottleneck->cgra_count = new_cgra_count;
@@ -1008,6 +1013,7 @@ public:
         bottleneck->shape = old_shape;
         bottleneck->ii = old_ii;
         bottleneck->steps = old_steps;
+        bottleneck->has_compiled_profile = old_has_compiled_profile;
         saturated_nodes.insert(bottleneck);
       }
     }
@@ -1138,9 +1144,10 @@ struct ResourceAwareTaskOptimizationPass
   void runOnOperation() override {
     func::FuncOp func_op = getOperation();
     bool use_analytical = (estimationMode == "analytical");
+    bool skip_balance_mapper = use_analytical || balanceSkipMapper;
 
     TaskDependencyGraph task_graph;
-    task_graph.build(func_op, use_analytical);
+    task_graph.build(func_op, /*skip_mapper=*/skip_balance_mapper);
     if (task_graph.nodes.empty()) {
       return;
     }
@@ -1152,9 +1159,10 @@ struct ResourceAwareTaskOptimizationPass
     // downstream spatial-temporal time-multiplexing.
     if (!task_graph.spans_multiple_blocks &&
         static_cast<int>(task_graph.nodes.size()) < kTotalCGRAs) {
-      auto balance_profile_fn = [&task_graph](TaskGraphNode *task_node,
-                                              TaskflowTaskOp task_op) {
-        task_graph.profileTask(task_node, task_op, /*skip_mapper=*/true);
+      auto balance_profile_fn = [&task_graph, skip_balance_mapper](
+                                    TaskGraphNode *task_node,
+                                    TaskflowTaskOp task_op) {
+        task_graph.profileTask(task_node, task_op, skip_balance_mapper);
       };
       PipelineBalancer balancer;
       balancer.balance(task_graph, balance_profile_fn);
@@ -1165,9 +1173,15 @@ struct ResourceAwareTaskOptimizationPass
                  << task_graph.spans_multiple_blocks << ")\n");
     }
 
-    bool skip_final_mapper = use_analytical || balanceSkipMapper;
-    if (!skip_final_mapper) {
+    // In compiled mode, any task profiled analytically during baseline/balance
+    // still runs the full Neura mapper at its selected spatial shape so every
+    // stamped compiled_ii reflects real mapping. When balanceSkipMapper is
+    // false, baseline and accepted balance probes already ran the full mapper.
+    if (!use_analytical) {
       for (auto &task_node : task_graph.nodes) {
+        if (task_node->has_compiled_profile) {
+          continue;
+        }
         task_node->shape = pickBestShape(task_node->cgra_count);
         task_graph.profileTask(task_node.get(), task_node->op,
                                /*skip_mapper=*/false);

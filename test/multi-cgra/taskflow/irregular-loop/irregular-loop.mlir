@@ -642,7 +642,7 @@ module {
 // RESOPT-NEXT:       } : i32
 // RESOPT-NEXT:       taskflow.yield %3 : i32
 // RESOPT-NEXT:     }
-// RESOPT-NEXT:     taskflow.task @Task_1 ins(%c8_i32 : i32) outs(%alloca_0 : memref<4x8xi32>) {cgra_count = 2 : i32, cgra_shape = "1x2", compiled_ii = 2 : i32, dlp_replicable = true, profile_info = {duration = 5 : i32}, trip_count = 32 : i32} : (i32, memref<4x8xi32>) -> () {
+// RESOPT-NEXT:     taskflow.task @Task_1 ins(%c8_i32 : i32) outs(%alloca_0 : memref<4x8xi32>) {cgra_count = 1 : i32, cgra_shape = "1x1", compiled_ii = 2 : i32, dlp_replicable = true, profile_info = {duration = 5 : i32}, trip_count = 32 : i32} : (i32, memref<4x8xi32>) -> () {
 // RESOPT-NEXT:     ^bb0(%arg0: i32, %arg1: memref<4x8xi32>):
 // RESOPT-NEXT:       %c8 = arith.constant 8 : index
 // RESOPT-NEXT:       %c0 = arith.constant 0 : index
@@ -663,7 +663,7 @@ module {
 // RESOPT-NEXT:       }
 // RESOPT-NEXT:       taskflow.yield
 // RESOPT-NEXT:     }
-// RESOPT-NEXT:     taskflow.task @Task_2 ins(%alloca_0, %c8_i32, %0, %c2_i32 : memref<4x8xi32>, i32, i32, i32) outs(%alloca : memref<i32>) {cgra_count = 2 : i32, cgra_shape = "1x2", compiled_ii = 2 : i32, dlp_replicable = true, profile_info = {duration = 7 : i32}, trip_count = 32 : i32} : (memref<4x8xi32>, i32, i32, i32, memref<i32>) -> () {
+// RESOPT-NEXT:     taskflow.task @Task_2 ins(%alloca_0, %c8_i32, %0, %c2_i32 : memref<4x8xi32>, i32, i32, i32) outs(%alloca : memref<i32>) {cgra_count = 1 : i32, cgra_shape = "1x1", compiled_ii = 2 : i32, dlp_replicable = true, profile_info = {duration = 7 : i32}, trip_count = 32 : i32} : (memref<4x8xi32>, i32, i32, i32, memref<i32>) -> () {
 // RESOPT-NEXT:     ^bb0(%arg0: memref<4x8xi32>, %arg1: i32, %arg2: i32, %arg3: i32, %arg4: memref<i32>):
 // RESOPT-NEXT:       %c8 = arith.constant 8 : index
 // RESOPT-NEXT:       %c0 = arith.constant 0 : index

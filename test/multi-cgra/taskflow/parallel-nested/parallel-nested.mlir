@@ -300,7 +300,7 @@ module {
 // RESOPT-NEXT:       }
 // RESOPT-NEXT:       taskflow.yield
 // RESOPT-NEXT:     }
-// RESOPT-NEXT:     taskflow.task @Task_1 ins(%arg1, %arg2 : memref<8x8xf32>, memref<8x8xf32>) outs(%arg3 : memref<8x8xf32>) {cgra_count = 2 : i32, cgra_shape = "1x2", compiled_ii = 2 : i32, dlp_replicable = true, profile_info = {duration = 4 : i32}, trip_count = 64 : i32} : (memref<8x8xf32>, memref<8x8xf32>, memref<8x8xf32>) -> () {
+// RESOPT-NEXT:     taskflow.task @Task_1 ins(%arg1, %arg2 : memref<8x8xf32>, memref<8x8xf32>) outs(%arg3 : memref<8x8xf32>) {cgra_count = 1 : i32, cgra_shape = "1x1", compiled_ii = 2 : i32, dlp_replicable = true, profile_info = {duration = 4 : i32}, trip_count = 64 : i32} : (memref<8x8xf32>, memref<8x8xf32>, memref<8x8xf32>) -> () {
 // RESOPT-NEXT:     ^bb0(%arg5: memref<8x8xf32>, %arg6: memref<8x8xf32>, %arg7: memref<8x8xf32>):
 // RESOPT-NEXT:       %c0 = arith.constant 0 : index
 // RESOPT-NEXT:       %c8 = arith.constant 8 : index

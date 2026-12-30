@@ -122,8 +122,9 @@ def ResourceAwareTaskOptimization
            "'analytical' uses ResMII and RecMII estimates.">,
     Option<"balanceSkipMapper", "balance-skip-mapper", "bool",
            /*default=*/"true",
-           "Skip full Neura mapper during iterative balance probes and use "
-           "analytical ResMII and RecMII estimates.">
+           "In 'compiled' mode, use analytical ResMII and RecMII estimates "
+           "during baseline and iterative balance probes before running the "
+           "full Neura mapper on the final selected spatial shapes.">
   ];
   let constructor =
       "::mlir::amoeba::neura::createResourceAwareTaskOptimizationPass()";
