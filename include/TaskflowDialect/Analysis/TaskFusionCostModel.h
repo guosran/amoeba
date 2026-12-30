@@ -11,6 +11,7 @@
 #define TASKFLOW_ANALYSIS_TASKFUSIONCOSTMODEL_H
 
 #include "TaskflowDialect/TaskflowOps.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include <cstdint>
 
 namespace mlir::taskflow {
@@ -61,6 +62,11 @@ public:
     return fusion_kind == TensorTaskFusionKind::IndependentUtilization;
   }
 };
+
+// Runs pre-bufferized tensor-level task fusion on `func_op` using `cost_model`.
+LogicalResult fuseTensorTasksInFunc(
+    func::FuncOp func_op, const TaskFusionCostModel &cost_model,
+    const TensorTaskFusionOptions &fusion_options);
 
 } // namespace mlir::taskflow
 

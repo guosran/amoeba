@@ -14,10 +14,9 @@
 #include "NeuraDialect/NeuraOps.h"
 #include "NeuraDialect/NeuraPasses.h"
 #include "TaskflowDialect/Analysis/TaskFusionCostModel.h"
+#include "TaskflowDialect/Interfaces/BufferizableOpInterfaceImpl.h"
 #include "TaskflowDialect/TaskflowDialect.h"
 #include "TaskflowDialect/TaskflowOps.h"
-#include "TaskflowDialect/TaskflowPasses.h"
-#include "TaskflowDialect/Interfaces/BufferizableOpInterfaceImpl.h"
 
 #include "mlir/Conversion/AffineToStandard/AffineToStandard.h"
 #include "mlir/Conversion/ControlFlowToLLVM/ControlFlowToLLVM.h"
@@ -364,16 +363,12 @@ struct FuseTaskPass
   void runOnOperation() override {
     TensorTaskFusionOptions fusion_options{
         enableProducerConsumer, enableSiblingFusion, enableUtilizationFusion};
-    std::shared_ptr<const TaskFusionCostModel> cost_model =
-        std::make_shared<NeuraSpeculativeFusionCostModel>();
-    OpPassManager fusion_pm(func::FuncOp::getOperationName());
-    fusion_pm.addPass(
-        taskflow::createFuseTensorTaskflowPass(cost_model, fusion_options));
+    NeuraSpeculativeFusionCostModel cost_model;
     for (func::FuncOp func_op : getOperation().getOps<func::FuncOp>()) {
       if (func_op.isExternal()) {
         continue;
       }
-      if (failed(runPipeline(fusion_pm, func_op))) {
+      if (failed(fuseTensorTasksInFunc(func_op, cost_model, fusion_options))) {
         signalPassFailure();
         return;
       }
