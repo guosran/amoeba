@@ -37,6 +37,54 @@ static bool hasPrecedingMemoryWrite(Operation *target_op) {
   return false;
 }
 
+// Peels view and cast operations back to the underlying root memref Value so
+// alias checks recognize subviews and casts of the same backing buffer.
+static Value peelMemRefRoot(Value val) {
+  while (val) {
+    Operation *def_op = val.getDefiningOp();
+    if (!def_op) {
+      break;
+    }
+    if (auto view_op = dyn_cast<ViewLikeOpInterface>(def_op)) {
+      val = view_op.getViewSource();
+      continue;
+    }
+    if (auto cast_op = dyn_cast<memref::CastOp>(def_op)) {
+      val = cast_op.getSource();
+      continue;
+    }
+    if (auto reinterpret_op = dyn_cast<memref::ReinterpretCastOp>(def_op)) {
+      val = reinterpret_op.getSource();
+      continue;
+    }
+    if (auto space_cast_op = dyn_cast<memref::MemorySpaceCastOp>(def_op)) {
+      val = space_cast_op.getSource();
+      continue;
+    }
+    if (auto transpose_op = dyn_cast<memref::TransposeOp>(def_op)) {
+      val = transpose_op.getIn();
+      continue;
+    }
+    break;
+  }
+  return val;
+}
+
+// Returns true when `outer_src` matches or shares an underlying backing buffer
+// with any `outs(...)` operand of `task_op`. Splitting a leading `memref.copy`
+// that reads a buffer also written by `task_op` would introduce an untracked
+// WAR hazard between the split copy task and `task_op`.
+static bool mayAliasTaskOutput(Value outer_src,
+                               taskflow::TaskflowTaskOp task_op) {
+  Value src_root = peelMemRefRoot(outer_src);
+  for (Value out : task_op.getOutputs()) {
+    if (out == outer_src || peelMemRefRoot(out) == src_root) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Generates a unique task symbol name inside `used_names` derived from
 // `<base_name>_copy`.
 static std::string makeUniqueCopyTaskName(StringRef base_name,
@@ -115,6 +163,9 @@ static void splitTaskCopiesIntoDedicatedTasks(func::FuncOp func_op) {
 
       Value outer_src = task_op->getOperand(src_arg.getArgNumber());
       Value outer_dst = task_op->getOperand(dst_arg.getArgNumber());
+      if (mayAliasTaskOutput(outer_src, task_op)) {
+        continue;
+      }
       Location loc = copy_op.getLoc();
 
       OpBuilder outer_builder(task_op);
@@ -140,12 +191,20 @@ static void splitTaskCopiesIntoDedicatedTasks(func::FuncOp func_op) {
 
       // Adds `outer_dst` to `task_op`'s `ins(...)` when remaining ops inside
       // `task_op` still use `dst_arg`, so downstream task-graph dependency
-      // analysis observes the RAW edge from `copy_task`.
-      if (!dst_arg.use_empty() &&
-          !llvm::is_contained(task_op.getInputs(), outer_dst)) {
-        unsigned insert_idx = task_op.getInputs().size();
-        task_op.getInputsMutable().append(outer_dst);
-        body.insertArgument(insert_idx, outer_dst.getType(), loc);
+      // analysis observes the RAW edge from `copy_task`. Otherwise, prunes the
+      // now-dead `dst_arg` from `task_op`'s `outs(...)` so `copy_task` and
+      // `task_op` do not declare duplicate writers to `outer_dst`.
+      if (!dst_arg.use_empty()) {
+        if (!llvm::is_contained(task_op.getInputs(), outer_dst)) {
+          unsigned insert_idx = task_op.getInputs().size();
+          task_op.getInputsMutable().append(outer_dst);
+          body.insertArgument(insert_idx, outer_dst.getType(), loc);
+        }
+      } else {
+        unsigned dst_arg_num = dst_arg.getArgNumber();
+        unsigned out_idx = dst_arg_num - task_op.getInputs().size();
+        task_op.getOutputsMutable().erase(out_idx, 1);
+        body.eraseArgument(dst_arg_num);
       }
 
       // Prunes `src_arg` from `task_op`'s `ins(...)` once no other op reads it.

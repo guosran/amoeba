@@ -153,6 +153,70 @@ func.func @no_split_copy_after_loop(%src: memref<4xf32>, %dst: memref<4xf32>) {
   return
 }
 
+// (ii-c) Negative guard: leading memref.copy whose outer_src is also written by
+// task_op (in outs) is NOT split (prevents untracked WAR hazard).
+// CHECK-LABEL: func.func @no_split_copy_war_hazard(%arg0: memref<4xf32>, %arg1: memref<4xf32>) {
+// CHECK-NEXT:    taskflow.task @WarTask ins(%arg0 : memref<4xf32>) outs(%arg0, %arg1 : memref<4xf32>, memref<4xf32>) : (memref<4xf32>, memref<4xf32>, memref<4xf32>) -> () {
+// CHECK-NEXT:    ^bb0(%arg2: memref<4xf32>, %arg3: memref<4xf32>, %arg4: memref<4xf32>):
+// CHECK-NEXT:      affine.for %arg5 = 0 to 4 {
+// CHECK-NEXT:        %0 = affine.load %arg2[%arg5] : memref<4xf32>
+// CHECK-NEXT:        affine.store %0, %arg4[%arg5] : memref<4xf32>
+// CHECK-NEXT:      }
+// CHECK-NEXT:      affine.for %arg5 = 0 to 4 {
+// CHECK-NEXT:        %0 = affine.load %arg4[%arg5] : memref<4xf32>
+// CHECK-NEXT:        %1 = arith.addf %0, %0 : f32
+// CHECK-NEXT:        affine.store %1, %arg3[%arg5] : memref<4xf32>
+// CHECK-NEXT:      }
+// CHECK-NEXT:      taskflow.yield
+// CHECK-NEXT:    }
+// CHECK-NEXT:    return
+// CHECK-NEXT:  }
+func.func @no_split_copy_war_hazard(%buf: memref<4xf32>, %dst: memref<4xf32>) {
+  taskflow.task @WarTask ins(%buf : memref<4xf32>) outs(%buf, %dst : memref<4xf32>, memref<4xf32>) : (memref<4xf32>, memref<4xf32>, memref<4xf32>) -> () {
+  ^bb0(%in_buf: memref<4xf32>, %out_buf: memref<4xf32>, %out_dst: memref<4xf32>):
+    memref.copy %in_buf, %out_dst : memref<4xf32> to memref<4xf32>
+    affine.for %i = 0 to 4 {
+      %x = affine.load %out_dst[%i] : memref<4xf32>
+      %y = arith.addf %x, %x : f32
+      affine.store %y, %out_buf[%i] : memref<4xf32>
+    }
+    taskflow.yield
+  }
+  return
+}
+
+// (ii-d) Negative guard: leading memref.copy whose outer_src is a subview aliasing
+// an output buffer of task_op is NOT split (prevents untracked WAR hazard).
+// CHECK-LABEL: func.func @no_split_copy_war_hazard_subview(%arg0: memref<8xf32>, %arg1: memref<4xf32>) {
+// CHECK-NEXT:    %subview = memref.subview %arg0[0] [4] [1] : memref<8xf32> to memref<4xf32, strided<[1]>>
+// CHECK-NEXT:    taskflow.task @WarSubviewTask ins(%subview : memref<4xf32, strided<[1]>>) outs(%arg0, %arg1 : memref<8xf32>, memref<4xf32>) : (memref<4xf32, strided<[1]>>, memref<8xf32>, memref<4xf32>) -> () {
+// CHECK-NEXT:    ^bb0(%arg2: memref<4xf32, strided<[1]>>, %arg3: memref<8xf32>, %arg4: memref<4xf32>):
+// CHECK-NEXT:      affine.for %arg5 = 0 to 4 {
+// CHECK-NEXT:        %0 = affine.load %arg2[%arg5] : memref<4xf32, strided<[1]>>
+// CHECK-NEXT:        affine.store %0, %arg4[%arg5] : memref<4xf32>
+// CHECK-NEXT:      }
+// CHECK-NEXT:      affine.for %arg5 = 0 to 4 {
+// CHECK-NEXT:        %0 = affine.load %arg4[%arg5] : memref<4xf32>
+// CHECK-NEXT:        affine.store %0, %arg3[%arg5] : memref<8xf32>
+// CHECK-NEXT:      }
+// CHECK-NEXT:      taskflow.yield
+// CHECK-NEXT:    }
+// CHECK-NEXT:    return
+// CHECK-NEXT:  }
+func.func @no_split_copy_war_hazard_subview(%buf: memref<8xf32>, %dst: memref<4xf32>) {
+  %sub = memref.subview %buf[0] [4] [1] : memref<8xf32> to memref<4xf32, strided<[1]>>
+  taskflow.task @WarSubviewTask ins(%sub : memref<4xf32, strided<[1]>>) outs(%buf, %dst : memref<8xf32>, memref<4xf32>) : (memref<4xf32, strided<[1]>>, memref<8xf32>, memref<4xf32>) -> () {
+  ^bb0(%in_sub: memref<4xf32, strided<[1]>>, %out_buf: memref<8xf32>, %out_dst: memref<4xf32>):
+    memref.copy %in_sub, %out_dst : memref<4xf32, strided<[1]>> to memref<4xf32>
+    affine.for %i = 0 to 4 {
+      %x = affine.load %out_dst[%i] : memref<4xf32>
+      affine.store %x, %out_buf[%i] : memref<8xf32>
+    }
+    taskflow.yield
+  }
+  return
+}
+
 // (iii) makeUniqueCopyTaskName collision suffix (_copy_1) when @Work_copy already exists.
 // CHECK-LABEL: func.func @unique_copy_task_name_collision(%arg0: memref<4xf32>, %arg1: memref<4xf32>) {
 // CHECK-NEXT:    taskflow.task @Work_copy ins(%arg0 : memref<4xf32>) outs(%arg1 : memref<4xf32>) : (memref<4xf32>, memref<4xf32>) -> () {
@@ -245,7 +309,9 @@ func.func @multi_leading_copies_with_loop(%src0: memref<4xf32>, %src1: memref<4x
   return
 }
 
-// (iv-b) Multiple copies with ZERO affine.for loops: first splits out, last stays inside original task.
+// (iv-b) Multiple copies with ZERO affine.for loops: first splits out and its
+// now-dead dst_arg is pruned from the original task's outs(...); last copy
+// stays inside the original task.
 // CHECK-LABEL: func.func @multi_copies_without_loop(%arg0: memref<4xf32>, %arg1: memref<4xf32>, %arg2: memref<4xf32>, %arg3: memref<4xf32>) {
 // CHECK-NEXT:    taskflow.task @CopyOnly_copy ins(%arg0 : memref<4xf32>) outs(%arg2 : memref<4xf32>) : (memref<4xf32>, memref<4xf32>) -> () {
 // CHECK-NEXT:    ^bb0(%arg4: memref<4xf32>, %arg5: memref<4xf32>):
@@ -255,11 +321,11 @@ func.func @multi_leading_copies_with_loop(%src0: memref<4xf32>, %src1: memref<4x
 // CHECK-NEXT:      }
 // CHECK-NEXT:      taskflow.yield
 // CHECK-NEXT:    }
-// CHECK-NEXT:    taskflow.task @CopyOnly ins(%arg1 : memref<4xf32>) outs(%arg2, %arg3 : memref<4xf32>, memref<4xf32>) : (memref<4xf32>, memref<4xf32>, memref<4xf32>) -> () {
-// CHECK-NEXT:    ^bb0(%arg4: memref<4xf32>, %arg5: memref<4xf32>, %arg6: memref<4xf32>):
-// CHECK-NEXT:      affine.for %arg7 = 0 to 4 {
-// CHECK-NEXT:        %0 = affine.load %arg4[%arg7] : memref<4xf32>
-// CHECK-NEXT:        affine.store %0, %arg6[%arg7] : memref<4xf32>
+// CHECK-NEXT:    taskflow.task @CopyOnly ins(%arg1 : memref<4xf32>) outs(%arg3 : memref<4xf32>) : (memref<4xf32>, memref<4xf32>) -> () {
+// CHECK-NEXT:    ^bb0(%arg4: memref<4xf32>, %arg5: memref<4xf32>):
+// CHECK-NEXT:      affine.for %arg6 = 0 to 4 {
+// CHECK-NEXT:        %0 = affine.load %arg4[%arg6] : memref<4xf32>
+// CHECK-NEXT:        affine.store %0, %arg5[%arg6] : memref<4xf32>
 // CHECK-NEXT:      }
 // CHECK-NEXT:      taskflow.yield
 // CHECK-NEXT:    }
